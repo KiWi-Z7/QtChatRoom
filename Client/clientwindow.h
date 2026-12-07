@@ -15,8 +15,17 @@ public:
     explicit ClientWindow(QWidget *parent = nullptr);
     ~ClientWindow();
 
+private slots:
+    void onLoginClicked();
+    void onSendClicked();
+    void onQuitClicked();
+
 private:
+    void appendMessage(const QString &text);
+    void backToLogin();
+
     Ui::ClientWindow *ui;
+    QString m_nickname;
 };
 
 #endif // CLIENTWINDOW_H

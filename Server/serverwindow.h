@@ -15,8 +15,14 @@ public:
     explicit ServerWindow(QWidget *parent = nullptr);
     ~ServerWindow();
 
+private slots:
+    void onStartStopClicked();
+
 private:
+    void appendLog(const QString &text);
+
     Ui::ServerWindow *ui;
+    bool m_running = false;
 };
 
 #endif // SERVERWINDOW_H
