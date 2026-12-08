@@ -1,9 +1,12 @@
 #ifndef SERVERWINDOW_H
 #define SERVERWINDOW_H
 
+#include <QByteArray>
 #include <QHash>
 #include <QMainWindow>
+#include <QStringList>
 
+class QJsonObject;
 class QTcpServer;
 class QTcpSocket;
 
@@ -29,12 +32,19 @@ private:
     void appendLog(const QString &text);
     void startServer();
     void stopServer();
-    void broadcastRaw(const QByteArray &data);
+    void handleJsonLine(QTcpSocket *socket, const QByteArray &line);
+    void handleLogin(QTcpSocket *socket, const QJsonObject &object);
+    void handleMessage(QTcpSocket *socket, const QJsonObject &object);
+    void broadcastJson(const QJsonObject &object);
+    void sendUserList();
+    QStringList onlineUsers() const;
+    QString clientAddress(QTcpSocket *socket) const;
     QString clientLabel(QTcpSocket *socket) const;
 
     Ui::ServerWindow *ui;
     QTcpServer *m_server = nullptr;
-    QHash<QTcpSocket *, QString> m_clients;
+    QHash<QTcpSocket *, QString> m_clients;   // 连接 -> 昵称
+    QHash<QTcpSocket *, QByteArray> m_buffers; // 每个连接的行缓冲
     bool m_running = false;
 };
 
