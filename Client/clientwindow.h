@@ -1,7 +1,11 @@
 #ifndef CLIENTWINDOW_H
 #define CLIENTWINDOW_H
 
+#include <QAbstractSocket>
+#include <QByteArray>
 #include <QMainWindow>
+
+class QTcpSocket;
 
 namespace Ui {
 class ClientWindow;
@@ -19,13 +23,20 @@ private slots:
     void onLoginClicked();
     void onSendClicked();
     void onQuitClicked();
+    void onConnected();
+    void onDisconnected();
+    void onReadyRead();
+    void onSocketError(QAbstractSocket::SocketError error);
 
 private:
     void appendMessage(const QString &text);
     void backToLogin();
 
     Ui::ClientWindow *ui;
+    QTcpSocket *m_socket = nullptr;
     QString m_nickname;
+    QByteArray m_readBuffer;
+    bool m_manualDisconnect = false;
 };
 
 #endif // CLIENTWINDOW_H
