@@ -167,6 +167,16 @@ void ClientWindow::handleJsonLine(const QByteArray &line)
     } else if (type == QStringLiteral("newuser")) {
         const QString username = object.value(QStringLiteral("username")).toString();
         appendMessage(QStringLiteral("%1 加入了聊天室。").arg(username));
+    } else if (type == QStringLiteral("leftuser")) {
+        const QString username = object.value(QStringLiteral("username")).toString();
+        appendMessage(QStringLiteral("%1 离开了聊天室。").arg(username));
+    } else if (type == QStringLiteral("loginerror")) {
+        const QString text = object.value(QStringLiteral("text")).toString();
+        QMessageBox::warning(this, QStringLiteral("登录被拒绝"), text);
+        m_manualDisconnect = true;
+        if (m_socket->state() != QAbstractSocket::UnconnectedState)
+            m_socket->disconnectFromHost();
+        backToLogin();
     } else if (type == QStringLiteral("userlist")) {
         updateUserList(object.value(QStringLiteral("userlist")).toArray());
     } else {

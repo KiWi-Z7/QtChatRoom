@@ -190,6 +190,20 @@ void ServerWindow::handleLogin(QTcpSocket *socket, const QJsonObject &object)
         return;
     }
 
+    // 昵称唯一，避免多客户端用户列表出现重名
+    for (auto it = m_clients.constBegin(); it != m_clients.constEnd(); ++it) {
+        if (it.key() != socket && it.value() == username) {
+            QJsonObject error;
+            error.insert(QStringLiteral("type"), QStringLiteral("loginerror"));
+            error.insert(QStringLiteral("text"),
+                         QStringLiteral("昵称“%1”已被使用，请更换昵称。").arg(username));
+            sendJsonTo(socket, error);
+            appendLog(QStringLiteral("登录被拒绝：昵称“%1”已被占用（%2）。")
+                          .arg(username, clientAddress(socket)));
+            return;
+        }
+    }
+
     m_clients[socket] = username;
     appendLog(QStringLiteral("用户登录：%1（%2）。")
                   .arg(username, clientAddress(socket)));
@@ -235,6 +249,15 @@ void ServerWindow::broadcastJson(const QJsonObject &object)
         if (socket->state() == QAbstractSocket::ConnectedState)
             socket->write(data);
     }
+}
+
+void ServerWindow::sendJsonTo(QTcpSocket *socket, const QJsonObject &object)
+{
+    if (socket->state() != QAbstractSocket::ConnectedState)
+        return;
+
+    socket->write(QJsonDocument(object).toJson(QJsonDocument::Compact) + '\n');
+    socket->flush();
 }
 
 void ServerWindow::sendUserList()
@@ -283,12 +306,23 @@ void ServerWindow::onClientDisconnected()
     if (!socket)
         return;
 
+    const QString username = m_clients.value(socket);
     const QString label = clientLabel(socket);
     m_clients.remove(socket);
     m_buffers.remove(socket);
 
     appendLog(QStringLiteral("客户端断开：%1，当前连接数 %2。")
                   .arg(label).arg(m_clients.size()));
+
+    if (!username.isEmpty()) {
+        QJsonObject leftUser;
+        leftUser.insert(QStringLiteral("type"), QStringLiteral("leftuser"));
+        leftUser.insert(QStringLiteral("username"), username);
+        broadcastJson(leftUser);
+
+        // 断开后立即重发在线列表，保证其余客户端的列表一致
+        sendUserList();
+    }
 
     socket->deleteLater();
 }
