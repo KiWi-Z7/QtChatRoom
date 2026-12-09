@@ -5,6 +5,8 @@
 #include <QByteArray>
 #include <QMainWindow>
 
+class QJsonArray;
+class QJsonObject;
 class QTcpSocket;
 
 namespace Ui {
@@ -30,6 +32,8 @@ private slots:
 
 private:
     void appendMessage(const QString &text);
+    void handleJsonLine(const QByteArray &line);
+    void updateUserList(const QJsonArray &users);
     void backToLogin();
 
     Ui::ClientWindow *ui;
