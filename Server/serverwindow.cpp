@@ -1,17 +1,42 @@
 #include "serverwindow.h"
 #include "ui_serverwindow.h"
 
+#include "clienttask.h"
+
+#include <QCoreApplication>
 #include <QDebug>
+#include <QElapsedTimer>
 #include <QHostAddress>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
-#include <QJsonParseError>
 #include <QJsonValue>
 #include <QMessageBox>
 #include <QTcpServer>
-#include <QTcpSocket>
+#include <QThread>
+#include <QThreadPool>
 #include <QTime>
+
+// 重写 incomingConnection，把新连接的套接字描述符直接交给线程池处理，
+// 主线程只做 UI 和全局状态维护。
+class ChatServer : public QTcpServer
+{
+public:
+    explicit ChatServer(ServerWindow *window, QObject *parent = nullptr)
+        : QTcpServer(parent)
+        , m_window(window)
+    {
+    }
+
+protected:
+    void incomingConnection(qintptr socketDescriptor) override
+    {
+        m_window->registerTask(socketDescriptor);
+    }
+
+private:
+    ServerWindow *m_window;
+};
 
 ServerWindow::ServerWindow(QWidget *parent)
     : QMainWindow(parent)
@@ -19,13 +44,15 @@ ServerWindow::ServerWindow(QWidget *parent)
 {
     ui->setupUi(this);
 
-    m_server = new QTcpServer(this);
-    connect(m_server, &QTcpServer::newConnection,
-            this, &ServerWindow::onNewConnection);
+    m_server = new ChatServer(this, this);
     connect(ui->btnStartStop, &QPushButton::clicked,
             this, &ServerWindow::onStartStopClicked);
 
+    QThreadPool::globalInstance()->setMaxThreadCount(8);
+
     appendLog(QStringLiteral("服务器程序已启动，等待开始监听。"));
+    appendLog(QStringLiteral("线程池就绪，最大工作线程数：%1。")
+                  .arg(QThreadPool::globalInstance()->maxThreadCount()));
     ui->statusbar->showMessage(QStringLiteral("赵琦  2024414290141"));
 }
 
@@ -34,14 +61,18 @@ ServerWindow::~ServerWindow()
     if (m_server->isListening())
         m_server->close();
 
-    const QList<QTcpSocket *> sockets = m_clients.keys();
-    for (QTcpSocket *socket : sockets) {
-        socket->disconnect(this);
-        socket->abort();
-        socket->deleteLater();
+    const QList<ClientTask *> tasks = m_tasks.keys();
+    for (ClientTask *task : tasks)
+        task->stop();
+    m_tasks.clear();
+
+    // 等待工作线程退出；期间继续处理事件，避免工作线程的阻塞调用死锁
+    QElapsedTimer timer;
+    timer.start();
+    while (QThreadPool::globalInstance()->activeThreadCount() > 0 && timer.elapsed() < 3000) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+        QThread::msleep(10);
     }
-    m_clients.clear();
-    m_buffers.clear();
 
     delete ui;
 }
@@ -52,6 +83,11 @@ void ServerWindow::appendLog(const QString &text)
                              .arg(QTime::currentTime().toString(QStringLiteral("HH:mm:ss")), text);
     ui->textEditLog->append(line);
     qDebug().noquote() << line;
+}
+
+void ServerWindow::logText(const QString &text)
+{
+    appendLog(text);
 }
 
 void ServerWindow::onStartStopClicked()
@@ -85,15 +121,12 @@ void ServerWindow::stopServer()
 {
     m_server->close();
 
-    const QList<QTcpSocket *> sockets = m_clients.keys();
-    for (QTcpSocket *socket : sockets) {
-        appendLog(QStringLiteral("关闭连接：%1").arg(clientLabel(socket)));
-        socket->disconnect(this);
-        socket->abort();
-        socket->deleteLater();
+    const QList<ClientTask *> tasks = m_tasks.keys();
+    for (ClientTask *task : tasks) {
+        appendLog(QStringLiteral("关闭连接：%1").arg(task->address()));
+        task->stop();
     }
-    m_clients.clear();
-    m_buffers.clear();
+    m_tasks.clear();
 
     m_running = false;
     ui->btnStartStop->setText(QStringLiteral("启动服务器"));
@@ -103,112 +136,43 @@ void ServerWindow::stopServer()
     appendLog(QStringLiteral("服务器已停止。"));
 }
 
-void ServerWindow::onNewConnection()
+void ServerWindow::registerTask(qintptr socketDescriptor)
 {
-    while (QTcpSocket *socket = m_server->nextPendingConnection()) {
-        m_clients.insert(socket, QString());
-        m_buffers.insert(socket, QByteArray());
+    ClientTask *task = new ClientTask(socketDescriptor, this);
+    m_tasks.insert(task, QString());
 
-        connect(socket, &QTcpSocket::readyRead,
-                this, &ServerWindow::onClientReadyRead);
-        connect(socket, &QTcpSocket::disconnected,
-                this, &ServerWindow::onClientDisconnected);
+    appendLog(QStringLiteral("收到新连接（描述符 %1），当前连接数 %2，活动线程数 %3。")
+                  .arg(QString::number(socketDescriptor))
+                  .arg(m_tasks.size())
+                  .arg(QThreadPool::globalInstance()->activeThreadCount()));
 
-        appendLog(QStringLiteral("客户端已连接：%1，当前连接数 %2。")
-                      .arg(clientAddress(socket)).arg(m_clients.size()));
-    }
+    QThreadPool::globalInstance()->start(task);
 }
 
-void ServerWindow::onClientReadyRead()
+QString ServerWindow::handleTaskLogin(ClientTask *task, const QString &username)
 {
-    QTcpSocket *socket = qobject_cast<QTcpSocket *>(sender());
-    if (!socket)
-        return;
-
-    QByteArray &buffer = m_buffers[socket];
-    buffer.append(socket->readAll());
-
-    int index = buffer.indexOf('\n');
-    while (index >= 0) {
-        QByteArray line = buffer.left(index);
-        buffer.remove(0, index + 1);
-        if (line.endsWith('\r'))
-            line.chop(1);
-
-        if (!line.trimmed().isEmpty())
-            handleJsonLine(socket, line);
-
-        index = buffer.indexOf('\n');
-    }
-}
-
-void ServerWindow::handleJsonLine(QTcpSocket *socket, const QByteArray &line)
-{
-    QJsonParseError parseError;
-    const QJsonDocument document = QJsonDocument::fromJson(line, &parseError);
-
-    if (parseError.error != QJsonParseError::NoError) {
-        appendLog(QStringLiteral("JSON 解析失败（%1）：%2")
-                      .arg(clientLabel(socket), parseError.errorString()));
-        return;
-    }
-
-    if (!document.isObject()) {
-        appendLog(QStringLiteral("收到非 JSON 对象（%1），已忽略。")
-                      .arg(clientLabel(socket)));
-        return;
-    }
-
-    const QJsonObject object = document.object();
-    const QString type = object.value(QStringLiteral("type")).toString();
-
-    appendLog(QStringLiteral("收到来自 %1 的 JSON：\n%2")
-                  .arg(clientLabel(socket),
-                       QString::fromUtf8(QJsonDocument(object).toJson(QJsonDocument::Indented))));
-
-    if (type == QStringLiteral("login"))
-        handleLogin(socket, object);
-    else if (type == QStringLiteral("message"))
-        handleMessage(socket, object);
-    else if (type == QStringLiteral("private"))
-        handlePrivate(socket, object);
-    else
-        appendLog(QStringLiteral("未知消息类型：%1").arg(type));
-}
-
-void ServerWindow::handleLogin(QTcpSocket *socket, const QJsonObject &object)
-{
-    const QString username = object.value(QStringLiteral("username")).toString().trimmed();
-
     if (username.isEmpty()) {
-        appendLog(QStringLiteral("登录失败：昵称为空（%1）。").arg(clientAddress(socket)));
-        return;
+        appendLog(QStringLiteral("登录失败：昵称为空（%1）。").arg(task->address()));
+        return QStringLiteral("昵称不能为空。");
     }
 
-    const QString oldName = m_clients.value(socket);
-    if (!oldName.isEmpty()) {
-        appendLog(QStringLiteral("重复登录已忽略：%1 当前昵称为 %2。")
-                      .arg(clientAddress(socket), oldName));
-        return;
-    }
+    const QString oldName = m_tasks.value(task);
+    if (!oldName.isEmpty())
+        return QStringLiteral("当前连接已登录，昵称为“%1”。").arg(oldName);
 
     // 昵称唯一，避免多客户端用户列表出现重名
-    for (auto it = m_clients.constBegin(); it != m_clients.constEnd(); ++it) {
-        if (it.key() != socket && it.value() == username) {
-            QJsonObject error;
-            error.insert(QStringLiteral("type"), QStringLiteral("loginerror"));
-            error.insert(QStringLiteral("text"),
-                         QStringLiteral("昵称“%1”已被使用，请更换昵称。").arg(username));
-            sendJsonTo(socket, error);
+    for (auto it = m_tasks.constBegin(); it != m_tasks.constEnd(); ++it) {
+        if (it.key() != task && it.value() == username) {
             appendLog(QStringLiteral("登录被拒绝：昵称“%1”已被占用（%2）。")
-                          .arg(username, clientAddress(socket)));
-            return;
+                          .arg(username, task->address()));
+            return QStringLiteral("昵称“%1”已被使用，请更换昵称。").arg(username);
         }
     }
 
-    m_clients[socket] = username;
-    appendLog(QStringLiteral("用户登录：%1（%2）。")
-                  .arg(username, clientAddress(socket)));
+    m_tasks[task] = username;
+    appendLog(QStringLiteral("用户登录：%1（%2，线程 %3）。")
+                  .arg(username, task->address(),
+                       QString::number(quintptr(QThread::currentThreadId()), 16)));
 
     QJsonObject newUser;
     newUser.insert(QStringLiteral("type"), QStringLiteral("newuser"));
@@ -216,22 +180,21 @@ void ServerWindow::handleLogin(QTcpSocket *socket, const QJsonObject &object)
     broadcastJson(newUser);
 
     sendUserList();
+    return QString();
 }
 
-void ServerWindow::handleMessage(QTcpSocket *socket, const QJsonObject &object)
+void ServerWindow::handleTaskMessage(ClientTask *task, const QString &text)
 {
-    const QString text = object.value(QStringLiteral("text")).toString();
-    if (text.isEmpty()) {
-        appendLog(QStringLiteral("收到空消息，已忽略（%1）。").arg(clientLabel(socket)));
+    const QString sender = m_tasks.value(task);
+    if (sender.isEmpty()) {
+        appendLog(QStringLiteral("未登录连接尝试发消息，已忽略（%1）。").arg(task->address()));
         return;
     }
 
-    // 以服务器保存的昵称为准，客户端未登录时退回 JSON 中的 sender
-    QString sender = m_clients.value(socket);
-    if (sender.isEmpty())
-        sender = object.value(QStringLiteral("sender")).toString().trimmed();
-    if (sender.isEmpty())
-        sender = QStringLiteral("匿名");
+    if (text.isEmpty()) {
+        appendLog(QStringLiteral("收到空消息，已忽略（%1）。").arg(sender));
+        return;
+    }
 
     QJsonObject message;
     message.insert(QStringLiteral("type"), QStringLiteral("message"));
@@ -242,14 +205,11 @@ void ServerWindow::handleMessage(QTcpSocket *socket, const QJsonObject &object)
     broadcastJson(message);
 }
 
-void ServerWindow::handlePrivate(QTcpSocket *socket, const QJsonObject &object)
+void ServerWindow::handleTaskPrivate(ClientTask *task, const QString &target, const QString &text)
 {
-    const QString target = object.value(QStringLiteral("target")).toString().trimmed();
-    const QString text = object.value(QStringLiteral("text")).toString();
-    const QString sender = m_clients.value(socket);
-
+    const QString sender = m_tasks.value(task);
     if (sender.isEmpty()) {
-        appendLog(QStringLiteral("未登录用户尝试发送私聊，已拒绝。"));
+        appendLog(QStringLiteral("未登录连接尝试发私聊，已拒绝（%1）。").arg(task->address()));
         return;
     }
 
@@ -258,22 +218,20 @@ void ServerWindow::handlePrivate(QTcpSocket *socket, const QJsonObject &object)
         return;
     }
 
-    // 在 m_clients 里查找 target 对应的 socket
-    QTcpSocket *targetSocket = nullptr;
-    for (auto it = m_clients.constBegin(); it != m_clients.constEnd(); ++it) {
-        if (it.value() == target && it.key() != socket) {
-            targetSocket = it.key();
+    ClientTask *targetTask = nullptr;
+    for (auto it = m_tasks.constBegin(); it != m_tasks.constEnd(); ++it) {
+        if (it.value() == target && it.key() != task) {
+            targetTask = it.key();
             break;
         }
     }
 
-    if (!targetSocket) {
-        // 目标不在线，给 sender 回一个提示
+    if (!targetTask) {
         QJsonObject notice;
         notice.insert(QStringLiteral("type"), QStringLiteral("notice"));
         notice.insert(QStringLiteral("text"),
                       QStringLiteral("用户“%1”当前不在线。").arg(target));
-        sendJsonTo(socket, notice);
+        sendJsonTo(task, notice);
         appendLog(QStringLiteral("私聊失败：%1 -> %2（目标不在线）。").arg(sender, target));
         return;
     }
@@ -284,32 +242,47 @@ void ServerWindow::handlePrivate(QTcpSocket *socket, const QJsonObject &object)
     privateMsg.insert(QStringLiteral("target"), target);
     privateMsg.insert(QStringLiteral("text"), text);
 
-    // 转发给目标
-    sendJsonTo(targetSocket, privateMsg);
-    // 回显给发送者，用于本地确认
-    sendJsonTo(socket, privateMsg);
+    // 转发给目标，并回显给发送者
+    sendJsonTo(targetTask, privateMsg);
+    sendJsonTo(task, privateMsg);
 
     appendLog(QStringLiteral("私聊：%1 -> %2：%3").arg(sender, target, text));
 }
 
-void ServerWindow::broadcastJson(const QJsonObject &object)
+void ServerWindow::handleTaskClosed(ClientTask *task)
 {
-    const QByteArray data = QJsonDocument(object).toJson(QJsonDocument::Compact) + '\n';
+    if (!m_tasks.contains(task))
+        return;
 
-    for (auto it = m_clients.constBegin(); it != m_clients.constEnd(); ++it) {
-        QTcpSocket *socket = it.key();
-        if (socket->state() == QAbstractSocket::ConnectedState)
-            socket->write(data);
+    const QString username = m_tasks.value(task);
+    m_tasks.remove(task);
+
+    appendLog(QStringLiteral("客户端断开：%1，当前连接数 %2。")
+                  .arg(task->address())
+                  .arg(m_tasks.size()));
+
+    if (!username.isEmpty()) {
+        QJsonObject leftUser;
+        leftUser.insert(QStringLiteral("type"), QStringLiteral("leftuser"));
+        leftUser.insert(QStringLiteral("username"), username);
+        broadcastJson(leftUser);
+
+        // 断开后立即重发在线列表，保证其余客户端的列表一致
+        sendUserList();
     }
 }
 
-void ServerWindow::sendJsonTo(QTcpSocket *socket, const QJsonObject &object)
+void ServerWindow::broadcastJson(const QJsonObject &object)
 {
-    if (socket->state() != QAbstractSocket::ConnectedState)
-        return;
+    const QByteArray data = QJsonDocument(object).toJson(QJsonDocument::Compact);
 
-    socket->write(QJsonDocument(object).toJson(QJsonDocument::Compact) + '\n');
-    socket->flush();
+    for (auto it = m_tasks.constBegin(); it != m_tasks.constEnd(); ++it)
+        it.key()->enqueueJson(data);
+}
+
+void ServerWindow::sendJsonTo(ClientTask *task, const QJsonObject &object)
+{
+    task->enqueueJson(QJsonDocument(object).toJson(QJsonDocument::Compact));
 }
 
 void ServerWindow::sendUserList()
@@ -330,51 +303,10 @@ void ServerWindow::sendUserList()
 QStringList ServerWindow::onlineUsers() const
 {
     QStringList users;
-    for (auto it = m_clients.constBegin(); it != m_clients.constEnd(); ++it) {
+    for (auto it = m_tasks.constBegin(); it != m_tasks.constEnd(); ++it) {
         if (!it.value().isEmpty())
             users.append(it.value());
     }
     users.sort();
     return users;
-}
-
-QString ServerWindow::clientAddress(QTcpSocket *socket) const
-{
-    return QStringLiteral("%1:%2")
-        .arg(socket->peerAddress().toString())
-        .arg(socket->peerPort());
-}
-
-QString ServerWindow::clientLabel(QTcpSocket *socket) const
-{
-    const QString name = m_clients.value(socket);
-    return name.isEmpty() ? clientAddress(socket)
-                          : QStringLiteral("%1(%2)").arg(name, clientAddress(socket));
-}
-
-void ServerWindow::onClientDisconnected()
-{
-    QTcpSocket *socket = qobject_cast<QTcpSocket *>(sender());
-    if (!socket)
-        return;
-
-    const QString username = m_clients.value(socket);
-    const QString label = clientLabel(socket);
-    m_clients.remove(socket);
-    m_buffers.remove(socket);
-
-    appendLog(QStringLiteral("客户端断开：%1，当前连接数 %2。")
-                  .arg(label).arg(m_clients.size()));
-
-    if (!username.isEmpty()) {
-        QJsonObject leftUser;
-        leftUser.insert(QStringLiteral("type"), QStringLiteral("leftuser"));
-        leftUser.insert(QStringLiteral("username"), username);
-        broadcastJson(leftUser);
-
-        // 断开后立即重发在线列表，保证其余客户端的列表一致
-        sendUserList();
-    }
-
-    socket->deleteLater();
 }

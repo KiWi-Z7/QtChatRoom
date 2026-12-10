@@ -9,10 +9,12 @@ CONFIG += c++11
 
 SOURCES += \
     main.cpp \
-    serverwindow.cpp
+    serverwindow.cpp \
+    clienttask.cpp
 
 HEADERS += \
-    serverwindow.h
+    serverwindow.h \
+    clienttask.h
 
 FORMS += \
     serverwindow.ui
