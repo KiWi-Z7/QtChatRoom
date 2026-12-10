@@ -39,6 +39,10 @@ ClientWindow::ClientWindow(QWidget *parent)
             this, &ClientWindow::onSendClicked);
     connect(ui->btnQuit, &QPushButton::clicked,
             this, &ClientWindow::onQuitClicked);
+    connect(ui->listWidgetUsers, &QListWidget::itemClicked,
+            this, &ClientWindow::onUserClicked);
+    connect(ui->listWidgetUsers, &QListWidget::itemDoubleClicked,
+            this, &ClientWindow::onUserDoubleClicked);
 
     ui->statusbar->showMessage(QStringLiteral("未连接"));
     appendMessage(QStringLiteral("请输入服务器地址和昵称后登录。"));
@@ -164,6 +168,13 @@ void ClientWindow::handleJsonLine(const QByteArray &line)
         const QString sender = object.value(QStringLiteral("sender")).toString();
         const QString text = object.value(QStringLiteral("text")).toString();
         appendMessage(QStringLiteral("%1：%2").arg(sender, text));
+    } else if (type == QStringLiteral("private")) {
+        const QString sender = object.value(QStringLiteral("sender")).toString();
+        const QString text = object.value(QStringLiteral("text")).toString();
+        appendMessage(QStringLiteral("[私聊] %1：%2").arg(sender, text));
+    } else if (type == QStringLiteral("notice")) {
+        const QString text = object.value(QStringLiteral("text")).toString();
+        appendMessage(QStringLiteral("【系统提示】%1").arg(text));
     } else if (type == QStringLiteral("newuser")) {
         const QString username = object.value(QStringLiteral("username")).toString();
         appendMessage(QStringLiteral("%1 加入了聊天室。").arg(username));
@@ -194,10 +205,20 @@ void ClientWindow::updateUserList(const QJsonArray &users)
             ui->listWidgetUsers->addItem(name);
     }
 
-    ui->statusbar->showMessage(QStringLiteral("已连接：%1:%2    在线 %3 人")
-                                   .arg(m_socket->peerAddress().toString())
-                                   .arg(m_socket->peerPort())
-                                   .arg(ui->listWidgetUsers->count()));
+    // 如果当前私聊目标已经离线，自动切回公聊
+    if (!m_currentPrivateTarget.isEmpty()) {
+        bool stillOnline = false;
+        for (const QJsonValue &value : users) {
+            if (value.toString() == m_currentPrivateTarget) {
+                stillOnline = true;
+                break;
+            }
+        }
+        if (!stillOnline)
+            m_currentPrivateTarget.clear();
+    }
+
+    updateStatusMessage();
 }
 
 void ClientWindow::onSocketError(QAbstractSocket::SocketError)
@@ -229,9 +250,15 @@ void ClientWindow::onSendClicked()
     }
 
     QJsonObject message;
-    message.insert(QStringLiteral("type"), QStringLiteral("message"));
     message.insert(QStringLiteral("sender"), m_nickname);
     message.insert(QStringLiteral("text"), text);
+
+    if (!m_currentPrivateTarget.isEmpty()) {
+        message.insert(QStringLiteral("type"), QStringLiteral("private"));
+        message.insert(QStringLiteral("target"), m_currentPrivateTarget);
+    } else {
+        message.insert(QStringLiteral("type"), QStringLiteral("message"));
+    }
 
     m_socket->write(QJsonDocument(message).toJson(QJsonDocument::Compact) + '\n');
     m_socket->flush();
@@ -259,6 +286,7 @@ void ClientWindow::onQuitClicked()
 void ClientWindow::backToLogin()
 {
     m_nickname.clear();
+    m_currentPrivateTarget.clear();
     m_readBuffer.clear();
     ui->stack->setCurrentWidget(ui->pageLogin);
     ui->lineEditNickname->clear();
@@ -268,4 +296,58 @@ void ClientWindow::backToLogin()
     ui->btnLogin->setEnabled(true);
     ui->statusbar->showMessage(QStringLiteral("未连接"));
     ui->lineEditNickname->setFocus();
+}
+
+void ClientWindow::updateStatusMessage()
+{
+    const int onlineCount = ui->listWidgetUsers->count();
+    QString base = QStringLiteral("已连接：%1:%2    在线 %3 人")
+                       .arg(m_socket->peerAddress().toString())
+                       .arg(m_socket->peerPort())
+                       .arg(onlineCount);
+
+    if (!m_currentPrivateTarget.isEmpty())
+        base += QStringLiteral("    私聊模式 → %1").arg(m_currentPrivateTarget);
+
+    ui->statusbar->showMessage(base);
+}
+
+void ClientWindow::onUserClicked()
+{
+    const QListWidgetItem *item = ui->listWidgetUsers->currentItem();
+    if (!item)
+        return;
+
+    const QString name = item->text();
+    // 点击自己不做处理
+    if (name == m_nickname)
+        return;
+
+    // 如果点击的是当前私聊目标，单击切回公聊
+    if (name == m_currentPrivateTarget) {
+        m_currentPrivateTarget.clear();
+        appendMessage(QStringLiteral("已切换为公聊模式。"));
+    } else {
+        // 单击其他用户也切换私聊（比双击更快手）
+        m_currentPrivateTarget = name;
+        appendMessage(QStringLiteral("已切换为私聊模式：%1。").arg(name));
+    }
+    updateStatusMessage();
+}
+
+void ClientWindow::onUserDoubleClicked()
+{
+    const QListWidgetItem *item = ui->listWidgetUsers->currentItem();
+    if (!item)
+        return;
+
+    const QString name = item->text();
+    if (name == m_nickname) {
+        appendMessage(QStringLiteral("不能和自己私聊哦~"));
+        return;
+    }
+
+    m_currentPrivateTarget = name;
+    appendMessage(QStringLiteral("已切换为私聊模式：%1。").arg(name));
+    updateStatusMessage();
 }

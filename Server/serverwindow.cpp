@@ -170,6 +170,8 @@ void ServerWindow::handleJsonLine(QTcpSocket *socket, const QByteArray &line)
         handleLogin(socket, object);
     else if (type == QStringLiteral("message"))
         handleMessage(socket, object);
+    else if (type == QStringLiteral("private"))
+        handlePrivate(socket, object);
     else
         appendLog(QStringLiteral("未知消息类型：%1").arg(type));
 }
@@ -238,6 +240,56 @@ void ServerWindow::handleMessage(QTcpSocket *socket, const QJsonObject &object)
 
     appendLog(QStringLiteral("广播消息：%1：%2").arg(sender, text));
     broadcastJson(message);
+}
+
+void ServerWindow::handlePrivate(QTcpSocket *socket, const QJsonObject &object)
+{
+    const QString target = object.value(QStringLiteral("target")).toString().trimmed();
+    const QString text = object.value(QStringLiteral("text")).toString();
+    const QString sender = m_clients.value(socket);
+
+    if (sender.isEmpty()) {
+        appendLog(QStringLiteral("未登录用户尝试发送私聊，已拒绝。"));
+        return;
+    }
+
+    if (target.isEmpty() || text.isEmpty()) {
+        appendLog(QStringLiteral("收到非法私聊请求（%1）。").arg(sender));
+        return;
+    }
+
+    // 在 m_clients 里查找 target 对应的 socket
+    QTcpSocket *targetSocket = nullptr;
+    for (auto it = m_clients.constBegin(); it != m_clients.constEnd(); ++it) {
+        if (it.value() == target && it.key() != socket) {
+            targetSocket = it.key();
+            break;
+        }
+    }
+
+    if (!targetSocket) {
+        // 目标不在线，给 sender 回一个提示
+        QJsonObject notice;
+        notice.insert(QStringLiteral("type"), QStringLiteral("notice"));
+        notice.insert(QStringLiteral("text"),
+                      QStringLiteral("用户“%1”当前不在线。").arg(target));
+        sendJsonTo(socket, notice);
+        appendLog(QStringLiteral("私聊失败：%1 -> %2（目标不在线）。").arg(sender, target));
+        return;
+    }
+
+    QJsonObject privateMsg;
+    privateMsg.insert(QStringLiteral("type"), QStringLiteral("private"));
+    privateMsg.insert(QStringLiteral("sender"), sender);
+    privateMsg.insert(QStringLiteral("target"), target);
+    privateMsg.insert(QStringLiteral("text"), text);
+
+    // 转发给目标
+    sendJsonTo(targetSocket, privateMsg);
+    // 回显给发送者，用于本地确认
+    sendJsonTo(socket, privateMsg);
+
+    appendLog(QStringLiteral("私聊：%1 -> %2：%3").arg(sender, target, text));
 }
 
 void ServerWindow::broadcastJson(const QJsonObject &object)

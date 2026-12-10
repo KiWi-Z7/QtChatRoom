@@ -35,6 +35,7 @@ private:
     void handleJsonLine(QTcpSocket *socket, const QByteArray &line);
     void handleLogin(QTcpSocket *socket, const QJsonObject &object);
     void handleMessage(QTcpSocket *socket, const QJsonObject &object);
+    void handlePrivate(QTcpSocket *socket, const QJsonObject &object);
     void broadcastJson(const QJsonObject &object);
     void sendJsonTo(QTcpSocket *socket, const QJsonObject &object);
     void sendUserList();
