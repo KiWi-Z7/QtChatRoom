@@ -351,6 +351,10 @@ void ClientWindow::onUserDoubleClicked()
         return;
     }
 
+    // 双击前已经触发过单击，若目标已是当前私聊对象则无需重复设置
+    if (name == m_currentPrivateTarget)
+        return;
+
     m_currentPrivateTarget = name;
     appendMessage(QStringLiteral("已切换为私聊模式：%1。").arg(name));
     updateStatusMessage();
