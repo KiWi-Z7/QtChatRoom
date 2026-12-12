@@ -123,7 +123,9 @@ void ServerWindow::stopServer()
 
     const QList<ClientTask *> tasks = m_tasks.keys();
     for (ClientTask *task : tasks) {
-        appendLog(QStringLiteral("关闭连接：%1").arg(task->address()));
+        const QString addr = task->address();
+        appendLog(QStringLiteral("关闭连接：%1")
+                      .arg(addr.isEmpty() ? QStringLiteral("（排队中，尚未建立）") : addr));
         task->stop();
     }
     m_tasks.clear();

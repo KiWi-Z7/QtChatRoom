@@ -89,6 +89,7 @@ void ClientWindow::onLoginClicked()
 
     m_nickname = nickname;
     m_readBuffer.clear();
+    m_manualDisconnect = false;
     ui->btnLogin->setEnabled(false);
     ui->statusbar->showMessage(QStringLiteral("正在连接 %1:%2 ...")
                                    .arg(host).arg(ui->spinBoxPort->value()));
@@ -288,6 +289,9 @@ void ClientWindow::backToLogin()
     m_nickname.clear();
     m_currentPrivateTarget.clear();
     m_readBuffer.clear();
+    // 套接字可能早已处于未连接状态（不会再触发 disconnected），
+    // 这里一并复位，避免标志残留导致下一次异常断开被忽略
+    m_manualDisconnect = false;
     ui->stack->setCurrentWidget(ui->pageLogin);
     ui->lineEditNickname->clear();
     ui->lineEditInput->clear();

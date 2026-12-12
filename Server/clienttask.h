@@ -24,7 +24,11 @@ public:
     // 线程安全地请求结束该连接
     void stop();
 
-    QString address() const { return m_address; }
+    QString address() const
+    {
+        QMutexLocker locker(&m_mutex);
+        return m_address;
+    }
 
 private:
     void processBuffer();
@@ -35,7 +39,7 @@ private:
     ServerWindow *m_server;
     QString m_address;
 
-    QMutex m_mutex;
+    mutable QMutex m_mutex;   // 保护 m_outBuffer、m_address、m_stop（address() 为 const）
     QByteArray m_outBuffer;   // 待发送数据（主线程写入，工作线程取走）
     QByteArray m_inBuffer;    // 已接收数据（仅工作线程访问）
     bool m_stop = false;

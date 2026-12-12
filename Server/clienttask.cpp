@@ -46,6 +46,18 @@ void ClientTask::log(const QString &text)
 
 void ClientTask::run()
 {
+    // 任务在线程池排队期间服务器可能已经停止并析构，此时直接丢弃该连接，
+    // 不再回调服务器，避免访问已销毁的 ServerWindow。
+    {
+        QMutexLocker locker(&m_mutex);
+        if (m_stop) {
+            QTcpSocket discarded;
+            discarded.setSocketDescriptor(m_descriptor);
+            discarded.abort();
+            return;
+        }
+    }
+
     // 注意：套接字必须在工作线程中创建，才能在工作线程内直接收发
     QTcpSocket socket;
     if (!socket.setSocketDescriptor(m_descriptor)) {
@@ -57,11 +69,16 @@ void ClientTask::run()
         return;
     }
 
-    m_address = QStringLiteral("%1:%2")
-                    .arg(socket.peerAddress().toString())
-                    .arg(socket.peerPort());
+    const QString address = QStringLiteral("%1:%2")
+                                .arg(socket.peerAddress().toString())
+                                .arg(socket.peerPort());
+    {
+        // m_address 会被主线程读取（日志、停止服务器），必须加锁写入
+        QMutexLocker locker(&m_mutex);
+        m_address = address;
+    }
     log(QStringLiteral("客户端已连接：%1（工作线程 %2）。")
-            .arg(m_address, QString::number(quintptr(QThread::currentThreadId()), 16)));
+            .arg(address, QString::number(quintptr(QThread::currentThreadId()), 16)));
 
     while (true) {
         {
@@ -80,11 +97,20 @@ void ClientTask::run()
         {
             QMutexLocker locker(&m_mutex);
             if (!m_outBuffer.isEmpty()) {
-                socket.write(m_outBuffer);
+                const qint64 accepted = socket.write(m_outBuffer);
+                if (accepted < 0) {
+                    m_outBuffer.clear();
+                } else if (accepted > 0) {
+                    // 只移除已被 Qt 接收的部分，未接收的留到下一轮继续发送
+                    m_outBuffer.remove(0, int(accepted));
+                }
                 socket.flush();
-                m_outBuffer.clear();
             }
         }
+
+        // 工作线程没有事件循环，必须主动把 Qt 内部缓冲区的数据推出去
+        if (socket.bytesToWrite() > 0)
+            socket.waitForBytesWritten(20);
 
         const QByteArray chunk = socket.readAll();
         if (!chunk.isEmpty()) {
