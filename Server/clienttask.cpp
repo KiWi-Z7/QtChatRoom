@@ -157,6 +157,10 @@ void ClientTask::handleJsonLine(const QByteArray &line)
     const QJsonObject object = document.object();
     const QString type = object.value(QStringLiteral("type")).toString();
 
+    // 调试输出：把收到的报文按 Indented 格式打进服务器日志，便于对照协议字段
+    log(QStringLiteral("收到 %1 的 JSON：\n%2")
+            .arg(m_address, QString::fromUtf8(document.toJson(QJsonDocument::Indented))));
+
     if (type == QStringLiteral("login")) {
         const QString username = object.value(QStringLiteral("username")).toString().trimmed();
 
