@@ -101,7 +101,8 @@ void ServerWindow::onStartStopClicked()
 void ServerWindow::startServer()
 {
     const quint16 port = quint16(ui->spinBoxPort->value());
-    if (!m_server->listen(QHostAddress::Any, port)) {
+    // 只监听 IPv4，日志里的对端地址可直接显示为 127.0.0.1:端口
+    if (!m_server->listen(QHostAddress::AnyIPv4, port)) {
         appendLog(QStringLiteral("服务器启动失败：%1").arg(m_server->errorString()));
         QMessageBox::critical(this, QStringLiteral("启动失败"),
                               QStringLiteral("无法监听端口 %1：\n%2")
